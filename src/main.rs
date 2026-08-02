@@ -9,7 +9,7 @@ use std::simd::u8x16;
 const HASH_MULTIPLIER: u64 = 0x517CC1B727220A95;
 const HASH_SEED: u64 = 0xCBF29CE484222326;
 
-const STATION_CAPACITY: usize = 10_000;
+const STATION_CAPACITY: usize = 512;
 
 struct CustomHasher(u64);
 struct CustomHasherBuilder;
