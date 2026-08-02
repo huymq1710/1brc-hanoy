@@ -5,6 +5,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::os::fd::AsRawFd;
 use std::simd::cmp::SimdPartialEq;
 use std::simd::u8x16;
+use std::thread;
 
 const HASH_MULTIPLIER: u64 = 0x517CC1B727220A95;
 const HASH_SEED: u64 = 0xCBF29CE484222326;
@@ -52,40 +53,80 @@ fn main() {
     let f = File::open("measurements.txt").unwrap();
     let map = mmap(&f);
 
-    let mut stats = HashMap::<Vec<u8>, (i16, i32, usize, i16), _>::with_capacity_and_hasher(
-        STATION_CAPACITY,
-        CustomHasherBuilder,
-    );
+    let worker_count = thread::available_parallelism()
+        .map_or(1, usize::from);
 
-    let mut at = 0;
-    while at < map.len() {
-        let newline_at = at + next_line(map, at);
-        let line = &map[at..newline_at];
-        at = newline_at + 1;
+    let ranges = line_ranges(map, worker_count);
 
-        let (station, temperature_i) = parse_line(line);
+    // std::thread::scope allows threads to borrow the local `map` variable
+    let worker_stats = thread::scope(|s| {
+        let mut handles = Vec::with_capacity(worker_count);
 
-        let stats = match stats.get_mut(station) {
-            Some(stats) => stats,
-            None => stats
-                .entry(station.to_vec())
-                .or_insert((i16::MAX, 0, 0, i16::MIN)),
-        };
+        for (start, end) in ranges {
+            handles.push(s.spawn(move || {
+                let mut stats = HashMap::<Vec<u8>, (i16, i32, usize, i16), _>::with_capacity_and_hasher(
+                    STATION_CAPACITY,
+                    CustomHasherBuilder,
+                );
 
-        stats.0 = stats.0.min(temperature_i);
-        stats.1 += i32::from(temperature_i);
-        stats.2 += 1;
-        stats.3 = stats.3.max(temperature_i);
+                let chunk = &map[start..end];
+                let mut at = 0;
+
+                while at < chunk.len() {
+                    let newline_offset = next_line(chunk, at);
+                    let newline_at = at + newline_offset;
+
+                    // Safety check to ensure we don't go out of bounds if there's no trailing newline
+                    let line = &chunk[at..newline_at.min(chunk.len())];
+                    at = newline_at + 1; // Advance past the newline for the next iteration
+
+                    // Skip processing if it's an empty line (e.g., at EOF)
+                    if line.is_empty() {
+                        continue;
+                    }
+
+                    let (station, temperature_i) = parse_line(line);
+
+                    let s = match stats.get_mut(station) {
+                        Some(s) => s,
+                        None => stats
+                            .entry(station.to_vec())
+                            .or_insert((i16::MAX, 0, 0, i16::MIN)),
+                    };
+
+                    s.0 = s.0.min(temperature_i);
+                    s.1 += i32::from(temperature_i);
+                    s.2 += 1;
+                    s.3 = s.3.max(temperature_i);
+                }
+                stats
+            }));
+        }
+
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+
+    let mut global_stats = BTreeMap::new();
+    for local_stats in worker_stats {
+        for (station, (min, sum, count, max)) in local_stats {
+            // We can safely convert station names to strings for the BTreeMap here
+            let station_str = unsafe { String::from_utf8_unchecked(station) };
+            let s = global_stats
+                .entry(station_str)
+                .or_insert((i16::MAX, 0, 0, i16::MIN));
+
+            s.0 = s.0.min(min);
+            s.1 += sum;
+            s.2 += count;
+            s.3 = s.3.max(max);
+        }
     }
 
     print!("{{");
-    let stats = BTreeMap::from_iter(
-        stats
-            .into_iter()
-            .map(|(k, v)| (unsafe { String::from_utf8_unchecked(k) }, v)),
-    );
-
-    let mut stats = stats.into_iter().peekable();
+    let mut stats = global_stats.into_iter().peekable();
 
     while let Some((station, (min, sum, count, max))) = stats.next() {
         print!(
@@ -102,6 +143,36 @@ fn main() {
     println!("}}");
 }
 
+fn line_ranges(map: &[u8], worker_count: usize) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::with_capacity(worker_count);
+    let chunk_size = map.len() / worker_count;
+    let mut start = 0;
+
+    for i in 0..worker_count {
+        // The last worker takes whatever is left
+        if i == worker_count - 1 {
+            ranges.push((start, map.len()));
+            break;
+        }
+
+        let mut end = start + chunk_size;
+
+        // Fast-forward until we hit a newline so we don't break a line in half
+        while end < map.len() && map[end] != b'\n' {
+            end += 1;
+        }
+
+        if end < map.len() {
+            end += 1; // Include the newline in the current range
+        }
+
+        ranges.push((start, end));
+        start = end;
+    }
+
+    ranges
+}
+
 fn next_line(map: &[u8], at: usize) -> usize {
     // Apple M2 Pro - ARM64 - 128 bits NEON vector ~ 16 bytes
     const LANES: usize = 16;
@@ -114,56 +185,45 @@ fn next_line(map: &[u8], at: usize) -> usize {
     let rest = &map[at..];
     let (chunks, remainder) = rest.as_chunks::<LANES>();
 
-    // 1st chunk
-    if let Some(&chunk) = chunks.first()
-        && let Some(first_match) = u8x16::from_array(chunk).simd_eq(SPLAT).first_set()
-    {
-        return first_match;
+    // 1st chunk - Rewritten into nested `if let` blocks to compile without `#![feature(let_chains)]`
+    if let Some(&chunk) = chunks.first() {
+        if let Some(first_match) = u8x16::from_array(chunk).simd_eq(SPLAT).first_set() {
+            return first_match;
+        }
     }
 
     // 2nd chunk
-    if let Some(&chunk) = chunks.get(1)
-        && let Some(first_match) = u8x16::from_array(chunk).simd_eq(SPLAT).first_set()
-    {
-        return LANES + first_match;
+    if let Some(&chunk) = chunks.get(1) {
+        if let Some(first_match) = u8x16::from_array(chunk).simd_eq(SPLAT).first_set() {
+            return LANES + first_match;
+        }
     }
 
     for (i, &chunk) in chunks[2.min(chunks.len())..].iter().enumerate() {
         if let Some(first_match) = u8x16::from_array(chunk).simd_eq(SPLAT).first_set() {
-            return (i +2) * LANES + first_match;
+            return (i + 2) * LANES + first_match;
         }
     }
 
-    chunks.len() * LANES + remainder.iter().position(|&c| c == b'\n').unwrap()
+    chunks.len() * LANES + remainder.iter().position(|&c| c == b'\n').unwrap_or(remainder.len())
 }
 
 fn parse_line(line: &[u8]) -> (&[u8], i16) {
-    // 3 <= len(temperature) <= 5
     let len = line.len();
 
     let last_3 = usize::from(line[len - 4] != b';');
     let last_4 = usize::from(line[len - 5] != b';');
     let semi = len - 4 - last_3 - last_4;
 
-    // If '-': skip = 1
-    // If not '-': skip = 0
     let skip = (line[semi + 1] == b'-') as usize;
-
-    // If '-': sign = -1
-    // If not '-': sign = 1
     let sign = 1 - (skip as i16) * 2;
 
-    // xy.z : 100
-    // y.z: 10
     let temperature_len = len - semi - 1;
     let is_long = 90 * ((temperature_len - skip == 4) as i16);
     let mul = 10 + is_long;
 
-    // x
     let t1 = i16::from(line[semi + 1 + skip] - b'0') * mul;
-    // y
     let t2 = i16::from(line[len - 3] - b'0') * (is_long / 9);
-    // z
     let t3 = i16::from(line[len - 1] - b'0');
 
     (&line[..semi], sign * (t1 + t2 + t3))
