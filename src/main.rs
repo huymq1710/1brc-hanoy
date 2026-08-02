@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::{c_int, c_void};
 use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::str::from_utf8_unchecked;
@@ -9,7 +10,9 @@ fn main() {
 
     let mut stats = HashMap::<Vec<u8>, (i16, i32, usize, i16)>::new();
 
-    for line in map.split(|c| *c == b'\n') {
+    let mut at = 0;
+    loop {
+        let line = next_line(map, &mut at);
         if line.is_empty() {
             break;
         }
@@ -17,9 +20,7 @@ fn main() {
         // rsplitn for faster check SEMI
         let mut fields = line.rsplitn(2, |c| *c == b';');
         let (Some(temperature), Some(station)) = (fields.next(), fields.next()) else {
-            unsafe {
-                panic!("Bad line: {} ", from_utf8_unchecked(line));
-            }
+            panic!("Bad line: {} ", unsafe {from_utf8_unchecked(line) });
         };
 
         let temperature_i: i16 = parse_temperature(temperature);
@@ -59,6 +60,26 @@ fn main() {
         }
     }
     println!("}}");
+}
+
+
+fn next_line<'a>(map: &'a [u8], at: &mut usize) -> &'a [u8] {
+    let rest = &map[*at..];
+
+    // SAFETY: rest is valid for at least rest.len() bytes
+    let next_newline =
+        unsafe { libc::memchr(rest.as_ptr() as *const c_void, b'\n' as c_int, rest.len()) };
+
+    let line = if next_newline.is_null() {
+        rest
+    } else {
+        // SAFETY: memchr always returns pointers in rest, which are valid
+        let len = unsafe { (next_newline as *const u8).offset_from(rest.as_ptr()) } as usize;
+        &rest[..len]
+    };
+
+    *at += line.len() + 1;
+    line
 }
 
 fn parse_temperature(temperature: &[u8]) -> i16 {
