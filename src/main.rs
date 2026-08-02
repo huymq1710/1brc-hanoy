@@ -5,7 +5,6 @@ use std::hash::{BuildHasher, Hasher};
 use std::os::fd::AsRawFd;
 use std::simd::cmp::SimdPartialEq;
 use std::simd::u8x16;
-use std::str::from_utf8_unchecked;
 
 const HASH_MULTIPLIER: u64 = 0x517CC1B727220A95;
 const HASH_SEED: u64 = 0xCBF29CE484222326;
@@ -69,12 +68,7 @@ fn main() {
         let line = &map[at..newline_at];
         at = newline_at + 1;
 
-        // rsplitn for faster check SEMI
-        let mut fields = line.rsplitn(2, |c| *c == b';');
-        let (Some(temperature), Some(station)) = (fields.next(), fields.next()) else {
-            panic!("Bad line: {} ", unsafe {from_utf8_unchecked(line) });
-        };
-
+        let (station, temperature) = split_semi(line);
         let temperature_i: i16 = parse_temperature(temperature);
 
         let stats = match stats.get_mut(station) {
@@ -137,10 +131,24 @@ fn next_line(map: &[u8], at: usize) -> usize {
     chunks.len() * LANES + remainder.iter().position(|&c| c == b'\n').unwrap()
 }
 
+
+#[inline]
+fn split_semi(line: &[u8]) -> (&[u8], &[u8]) {
+    // 3 <= len(temperature) <= 5
+    let len = line.len();
+
+    let last_3 = usize::from(line[len - 4] != b';');
+    let last_4 = usize::from(line[len - 5] != b';');
+    let semi = len - 4 - last_3 - last_4;
+
+    (&line[..semi], &line[semi + 1..])
+}
+
+
 fn parse_temperature(temperature: &[u8]) -> i16 {
     // 3 <= len(temperature) <= 5
     let len = temperature.len();
-    
+
     // If '-': skip = 1
     // If not '-': skip = 0
     let skip = (temperature[0] == b'\n') as usize;
