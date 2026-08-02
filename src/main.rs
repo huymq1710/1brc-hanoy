@@ -52,14 +52,13 @@ impl CustomHasher {
     }
 }
 
-
 fn main() {
     let f = File::open("measurements.txt").unwrap();
     let map = mmap(&f);
 
     let mut stats = HashMap::<Vec<u8>, (i16, i32, usize, i16), _>::with_capacity_and_hasher(
         STATION_CAPACITY,
-        CustomHasherBuilder
+        CustomHasherBuilder,
     );
 
     let mut at = 0;
@@ -108,9 +107,7 @@ fn main() {
     println!("}}");
 }
 
-
 fn next_line(map: &[u8], at: usize) -> usize {
-
     // Apple M2 Pro - ARM64 - 128 bits NEON vector ~ 16 bytes
     const LANES: usize = 16;
 
@@ -122,15 +119,28 @@ fn next_line(map: &[u8], at: usize) -> usize {
     let rest = &map[at..];
     let (chunks, remainder) = rest.as_chunks::<LANES>();
 
-    for (i, &chunk) in chunks.iter().enumerate() {
+    // 1st chunk
+    if let Some(&chunk) = chunks.first()
+        && let Some(first_match) = u8x16::from_array(chunk).simd_eq(SPLAT).first_set()
+    {
+        return first_match;
+    }
+
+    // 2nd chunk
+    if let Some(&chunk) = chunks.get(1)
+        && let Some(first_match) = u8x16::from_array(chunk).simd_eq(SPLAT).first_set()
+    {
+        return LANES + first_match;
+    }
+
+    for (i, &chunk) in chunks[2.min(chunks.len())..].iter().enumerate() {
         if let Some(first_match) = u8x16::from_array(chunk).simd_eq(SPLAT).first_set() {
-            return i * LANES + first_match;
+            return (i +2) * LANES + first_match;
         }
     }
 
     chunks.len() * LANES + remainder.iter().position(|&c| c == b'\n').unwrap()
 }
-
 
 #[inline]
 fn split_semi(line: &[u8]) -> (&[u8], &[u8]) {
@@ -143,7 +153,6 @@ fn split_semi(line: &[u8]) -> (&[u8], &[u8]) {
 
     (&line[..semi], &line[semi + 1..])
 }
-
 
 fn parse_temperature(temperature: &[u8]) -> i16 {
     // 3 <= len(temperature) <= 5
