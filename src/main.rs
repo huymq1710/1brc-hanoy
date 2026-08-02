@@ -1,16 +1,18 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::os::fd::AsRawFd;
 use std::str::from_utf8_unchecked;
 
 fn main() {
     let f = File::open("measurements.txt").unwrap();
-    let f = BufReader::new(f);
+    let map = mmap(&f);
 
     let mut stats = HashMap::<Vec<u8>, (f64, f64, usize, f64)>::new();
 
-    for line in f.split(b'\n') {
-        let line = line.unwrap();
+    for line in map.split(|c| *c == b'\n') {
+        if line.is_empty() {
+            break;
+        }
 
         // rsplitn for faster check SEMI
         let mut fields = line.rsplitn(2, |c| *c == b';');
@@ -48,4 +50,29 @@ fn main() {
         }
     }
     println!("}}");
+}
+
+fn mmap(f: &File) -> &[u8] {
+    let len = f.metadata().unwrap().len();
+
+    unsafe {
+        let ptr = libc::mmap(
+            std::ptr::null_mut(),
+            len as libc::size_t,
+            libc::PROT_READ,
+            libc::MAP_SHARED,
+            f.as_raw_fd(),
+            0,
+        );
+
+        if ptr == libc::MAP_FAILED {
+            panic!("mmap failed");
+        }
+
+        if libc::madvise(ptr, len as libc::size_t, libc::MADV_SEQUENTIAL) != 0 {
+            panic!("madvise failed");
+        }
+
+        std::slice::from_raw_parts(ptr as *const u8, len as usize)
+    }
 }
