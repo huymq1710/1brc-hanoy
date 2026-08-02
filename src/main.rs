@@ -1,8 +1,10 @@
+#![feature(portable_simd)]
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::{c_int, c_void};
 use std::fs::File;
 use std::hash::{BuildHasher, Hasher};
 use std::os::fd::AsRawFd;
+use std::simd::cmp::SimdPartialEq;
+use std::simd::u8x16;
 use std::str::from_utf8_unchecked;
 
 const HASH_MULTIPLIER: u64 = 0x517CC1B727220A95;
@@ -62,11 +64,10 @@ fn main() {
     );
 
     let mut at = 0;
-    loop {
-        let line = next_line(map, &mut at);
-        if line.is_empty() {
-            break;
-        }
+    while at < map.len() {
+        let newline_at = at + next_line(map, at);
+        let line = &map[at..newline_at];
+        at = newline_at + 1;
 
         // rsplitn for faster check SEMI
         let mut fields = line.rsplitn(2, |c| *c == b';');
@@ -114,23 +115,26 @@ fn main() {
 }
 
 
-fn next_line<'a>(map: &'a [u8], at: &mut usize) -> &'a [u8] {
-    let rest = &map[*at..];
+fn next_line(map: &[u8], at: usize) -> usize {
 
-    // SAFETY: rest is valid for at least rest.len() bytes
-    let next_newline =
-        unsafe { libc::memchr(rest.as_ptr() as *const c_void, b'\n' as c_int, rest.len()) };
+    // Apple M2 Pro - ARM64 - 128 bits NEON vector ~ 16 bytes
+    const LANES: usize = 16;
 
-    let line = if next_newline.is_null() {
-        rest
-    } else {
-        // SAFETY: memchr always returns pointers in rest, which are valid
-        let len = unsafe { (next_newline as *const u8).offset_from(rest.as_ptr()) } as usize;
-        &rest[..len]
-    };
+    // EC2 - Ubuntu: lscpu | grep -i avx - AVX512 = 64 bytes
+    // const LANES: usize = 64;
 
-    *at += line.len() + 1;
-    line
+    const SPLAT: u8x16 = u8x16::splat(b'\n');
+
+    let rest = &map[at..];
+    let (chunks, remainder) = rest.as_chunks::<LANES>();
+
+    for (i, &chunk) in chunks.iter().enumerate() {
+        if let Some(first_match) = u8x16::from_array(chunk).simd_eq(SPLAT).first_set() {
+            return i * LANES + first_match;
+        }
+    }
+
+    chunks.len() * LANES + remainder.iter().position(|&c| c == b'\n').unwrap()
 }
 
 fn parse_temperature(temperature: &[u8]) -> i16 {
