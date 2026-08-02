@@ -21,7 +21,39 @@ Hong Kong;20.1
 Abéché;20.4
 ```
 
+### Test in EC2
+
+#### One-time setup:
+
+In personal Macbook
+```bash
+make provision   # install toolchain on a fresh Ubuntu EC2
+make push_data   # upload measurements.txt (~14GB, resumable)
+```
+
+#### Each run:
+
+```bash
+make sync        # push code changes to EC2
+```
+
+SSH to EC2:
+```bash
+make ssh
+
+ubuntu@ip-172-31-8-86:~/1brc-hanoy$ make bench      #   hyperfine benchmark
+```
+
+### Samply in personal Macbook
+
+```bash
+cargo build --release
+
+samply record ./target/release/hanoy
+```
+
 ## Results
+Go to `fish` shell
 
 ```bash
 > cargo build --release
