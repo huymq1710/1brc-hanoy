@@ -1,14 +1,65 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{c_int, c_void};
 use std::fs::File;
+use std::hash::{BuildHasher, Hasher};
 use std::os::fd::AsRawFd;
 use std::str::from_utf8_unchecked;
+
+const HASH_MULTIPLIER: u64 = 0x517CC1B727220A95;
+const HASH_SEED: u64 = 0xCBF29CE484222326;
+
+const STATION_CAPACITY: usize = 10_000;
+
+struct CustomHasher(u64);
+struct CustomHasherBuilder;
+
+impl BuildHasher for CustomHasherBuilder {
+    type Hasher = CustomHasher;
+    fn build_hasher(&self) -> Self::Hasher {
+        // Fixed seed
+        CustomHasher(HASH_SEED)
+    }
+}
+
+impl Hasher for CustomHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        // Process station name one word at a time
+        // Most word fit in 1 chunk
+        let (chunks, remainder) = bytes.as_chunks::<8>();
+
+        for &chunk in chunks {
+            self.mix(u64::from_ne_bytes(chunk));
+        }
+
+        if !remainder.is_empty() {
+            let mut last = [0u8; 8];
+            last[..remainder.len()].copy_from_slice(remainder);
+            self.mix(u64::from_ne_bytes(last));
+        }
+    }
+}
+
+impl CustomHasher {
+    #[inline]
+    fn mix(&mut self, input: u64) {
+        // Mimic aHash idea
+        self.0 = (self.0.rotate_left(5) ^ input).wrapping_mul(HASH_MULTIPLIER);
+    }
+}
+
 
 fn main() {
     let f = File::open("measurements.txt").unwrap();
     let map = mmap(&f);
 
-    let mut stats = HashMap::<Vec<u8>, (i16, i32, usize, i16)>::new();
+    let mut stats = HashMap::<Vec<u8>, (i16, i32, usize, i16), _>::with_capacity_and_hasher(
+        STATION_CAPACITY,
+        CustomHasherBuilder
+    );
 
     let mut at = 0;
     loop {
