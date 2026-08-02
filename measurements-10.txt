@@ -1,5 +1,5 @@
-Halifax;12.9
-Zagreb;-12.2
+Hanoi;36.8
+Tokyo;8.0
 Cabo San Lucas;14.0
 Adelaide;15.2
 Ségou;25.7
