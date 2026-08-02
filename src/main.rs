@@ -23,7 +23,7 @@ impl BuildHasher for CustomHasherBuilder {
 
 impl Hasher for CustomHasher {
     fn finish(&self) -> u64 {
-        self.0.rotate_left(32)
+        self.0.rotate_left(24)
     }
 
     fn write(&mut self, bytes: &[u8]) {
@@ -63,8 +63,7 @@ fn main() {
         let line = &map[at..newline_at];
         at = newline_at + 1;
 
-        let (station, temperature) = split_semi(line);
-        let temperature_i: i16 = parse_temperature(temperature);
+        let (station, temperature_i) = parse_line(line);
 
         let stats = match stats.get_mut(station) {
             Some(stats) => stats,
@@ -138,8 +137,7 @@ fn next_line(map: &[u8], at: usize) -> usize {
     chunks.len() * LANES + remainder.iter().position(|&c| c == b'\n').unwrap()
 }
 
-#[inline]
-fn split_semi(line: &[u8]) -> (&[u8], &[u8]) {
+fn parse_line(line: &[u8]) -> (&[u8], i16) {
     // 3 <= len(temperature) <= 5
     let len = line.len();
 
@@ -147,16 +145,9 @@ fn split_semi(line: &[u8]) -> (&[u8], &[u8]) {
     let last_4 = usize::from(line[len - 5] != b';');
     let semi = len - 4 - last_3 - last_4;
 
-    (&line[..semi], &line[semi + 1..])
-}
-
-fn parse_temperature(temperature: &[u8]) -> i16 {
-    // 3 <= len(temperature) <= 5
-    let len = temperature.len();
-
     // If '-': skip = 1
     // If not '-': skip = 0
-    let skip = (temperature[0] == b'\n') as usize;
+    let skip = (line[semi + 1] == b'-') as usize;
 
     // If '-': sign = -1
     // If not '-': sign = 1
@@ -164,17 +155,18 @@ fn parse_temperature(temperature: &[u8]) -> i16 {
 
     // xy.z : 100
     // y.z: 10
-    let is_long = 90 * ((len - skip == 4) as i16);
+    let temperature_len = len - semi - 1;
+    let is_long = 90 * ((temperature_len - skip == 4) as i16);
     let mul = 10 + is_long;
 
     // x
-    let t1 = i16::from(temperature[skip] - b'0') * mul;
+    let t1 = i16::from(line[semi + 1 + skip] - b'0') * mul;
     // y
-    let t2 = i16::from(temperature[len - 3] - b'0') * (is_long / 9);
+    let t2 = i16::from(line[len - 3] - b'0') * (is_long / 9);
     // z
-    let t3 = i16::from(temperature[len - 1] - b'0');
+    let t3 = i16::from(line[len - 1] - b'0');
 
-    sign * (t1 + t2 + t3)
+    (&line[..semi], sign * (t1 + t2 + t3))
 }
 
 fn mmap(f: &File) -> &[u8] {
