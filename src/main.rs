@@ -17,38 +17,34 @@ struct CustomHasherBuilder;
 impl BuildHasher for CustomHasherBuilder {
     type Hasher = CustomHasher;
     fn build_hasher(&self) -> Self::Hasher {
-        // Fixed seed
-        CustomHasher(HASH_SEED)
+        CustomHasher(0)
     }
 }
 
 impl Hasher for CustomHasher {
     fn finish(&self) -> u64 {
-        self.0
+        self.0.rotate_left(32)
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        // Process station name one word at a time
-        // Most word fit in 1 chunk
-        let (chunks, remainder) = bytes.as_chunks::<8>();
+        let len = bytes.len();
+        let mut acc = HASH_SEED;
 
-        for &chunk in chunks {
-            self.mix(u64::from_ne_bytes(chunk));
+        match len {
+            0..4 => {
+                let lo = bytes[0];
+                let mid = bytes[len / 2];
+                let hi = bytes[len - 1];
+                acc ^= (lo as u64) | ((mid as u64) << 8) | ((hi as u64) << 16);
+            }
+            4.. => {
+                let first = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as u64;
+                let last = u32::from_le_bytes(bytes[len - 4..].try_into().unwrap()) as u64;
+                acc ^= first | (last << 32);
+            }
         }
 
-        if !remainder.is_empty() {
-            let mut last = [0u8; 8];
-            last[..remainder.len()].copy_from_slice(remainder);
-            self.mix(u64::from_ne_bytes(last));
-        }
-    }
-}
-
-impl CustomHasher {
-    #[inline]
-    fn mix(&mut self, input: u64) {
-        // Mimic aHash idea
-        self.0 = (self.0.rotate_left(5) ^ input).wrapping_mul(HASH_MULTIPLIER);
+        self.0 = self.0.wrapping_add(acc).wrapping_mul(HASH_MULTIPLIER);
     }
 }
 
