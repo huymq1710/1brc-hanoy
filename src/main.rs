@@ -138,23 +138,30 @@ fn next_line(map: &[u8], at: usize) -> usize {
 }
 
 fn parse_temperature(temperature: &[u8]) -> i16 {
-    let mut temperature_i = 0;
-    let mut mul = 1;
+    // 3 <= len(temperature) <= 5
+    let len = temperature.len();
+    
+    // If '-': skip = 1
+    // If not '-': skip = 0
+    let skip = (temperature[0] == b'\n') as usize;
 
-    for &c in temperature.iter().rev() {
-        match c {
-            b'.' => continue,
-            b'-' => {
-                temperature_i = -temperature_i;
-                break;
-            }
-            _ => {
-                temperature_i += i16::from(c - b'0') * mul;
-                mul *= 10;
-            }
-        }
-    }
-    temperature_i
+    // If '-': sign = -1
+    // If not '-': sign = 1
+    let sign = 1 - (skip as i16) * 2;
+
+    // xy.z : 100
+    // y.z: 10
+    let is_long = 90 * ((len - skip == 4) as i16);
+    let mul = 10 + is_long;
+
+    // x
+    let t1 = i16::from(temperature[skip] - b'0') * mul;
+    // y
+    let t2 = i16::from(temperature[len - 3] - b'0') * (is_long / 9);
+    // z
+    let t3 = i16::from(temperature[len - 1] - b'0');
+
+    sign * (t1 + t2 + t3)
 }
 
 fn mmap(f: &File) -> &[u8] {

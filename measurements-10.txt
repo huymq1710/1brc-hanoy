@@ -1,6 +1,6 @@
 Hanoi;36.8
 Tokyo;8.0
-Cabo San Lucas;14.0
+Cabo San Lucas;-14.0
 Adelaide;15.2
 Ségou;25.7
 Pittsburgh;9.7
