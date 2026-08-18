@@ -1,62 +1,20 @@
 #![feature(portable_simd)]
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs::File;
-use std::hash::{BuildHasher, Hasher};
 use std::os::fd::AsRawFd;
 use std::simd::cmp::SimdPartialEq;
 use std::simd::u8x16;
 
-const HASH_MULTIPLIER: u64 = 0x517CC1B727220A95;
-const HASH_SEED: u64 = 0xCBF29CE484222326;
-
-const STATION_CAPACITY: usize = 512;
-
-struct CustomHasher(u64);
-struct CustomHasherBuilder;
-
-impl BuildHasher for CustomHasherBuilder {
-    type Hasher = CustomHasher;
-
-    fn build_hasher(&self) -> Self::Hasher {
-        CustomHasher(0)
-    }
-}
-
-impl Hasher for CustomHasher {
-    fn finish(&self) -> u64 {
-        self.0.rotate_left(24)
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        let len = bytes.len();
-        let mut acc = HASH_SEED;
-
-        match len {
-            0..4 => {
-                let lo = bytes[0];
-                let mid = bytes[len / 2];
-                let hi = bytes[len - 1];
-                acc ^= (lo as u64) | ((mid as u64) << 8) | ((hi as u64) << 16);
-            }
-            4.. => {
-                let first = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as u64;
-                let last = u32::from_le_bytes(bytes[len - 4..].try_into().unwrap()) as u64;
-                acc ^= first | (last << 32);
-            }
-        }
-
-        self.0 = self.0.wrapping_add(acc).wrapping_mul(HASH_MULTIPLIER);
-    }
-}
+const TABLE_CAPACITY: usize = 32_768;
+type StatsEntry = (u64, Vec<u8>, i16, i32, usize, i16);
 
 fn main() {
     let f = File::open("measurements.txt").unwrap();
     let map = mmap(&f);
 
-    let mut stats = HashMap::<Vec<u8>, (i16, i32, usize, i16), _>::with_capacity_and_hasher(
-        STATION_CAPACITY,
-        CustomHasherBuilder,
-    );
+    let mut stats: Vec<Option<StatsEntry>> = std::iter::repeat_with(|| None)
+        .take(TABLE_CAPACITY)
+        .collect();
 
     let mut at = 0;
     while at < map.len() {
@@ -65,26 +23,45 @@ fn main() {
         at = newline_at + 1;
 
         let (station, temperature_i) = parse_line(line);
+        let hash = station_hash(station);
+        let mut slot = hash as usize & (TABLE_CAPACITY - 1);
 
-        let stats = match stats.get_mut(station) {
-            Some(stats) => stats,
-            None => stats
-                .entry(station.to_vec())
-                .or_insert((i16::MAX, 0, 0, i16::MIN)),
-        };
-
-        stats.0 = stats.0.min(temperature_i);
-        stats.1 += i32::from(temperature_i);
-        stats.2 += 1;
-        stats.3 = stats.3.max(temperature_i);
+        loop {
+            match &mut stats[slot] {
+                Some((stored_hash, stored_station, min, sum, count, max))
+                    if *stored_hash == hash && stored_station.as_slice() == station =>
+                {
+                    *min = (*min).min(temperature_i);
+                    *sum += i32::from(temperature_i);
+                    *count += 1;
+                    *max = (*max).max(temperature_i);
+                    break;
+                }
+                Some(_) => slot = (slot + 1) & (TABLE_CAPACITY - 1),
+                entry @ None => {
+                    *entry = Some((
+                        hash,
+                        station.to_vec(),
+                        temperature_i,
+                        i32::from(temperature_i),
+                        1,
+                        temperature_i,
+                    ));
+                    break;
+                }
+            }
+        }
     }
 
     print!("{{");
-    let stats = BTreeMap::from_iter(
-        stats
-            .into_iter()
-            .map(|(station, stat)| (unsafe { String::from_utf8_unchecked(station) }, stat)),
-    );
+    let stats = BTreeMap::from_iter(stats.into_iter().flatten().map(
+        |(_, station, min, sum, count, max)| {
+            (
+                unsafe { String::from_utf8_unchecked(station) },
+                (min, sum, count, max),
+            )
+        },
+    ));
     let mut stats = stats.into_iter().peekable();
 
     while let Some((station, (min, sum, count, max))) = stats.next() {
@@ -160,6 +137,27 @@ fn parse_line(line: &[u8]) -> (&[u8], i16) {
     let t3 = i16::from(line[len - 1] - b'0');
 
     (&line[..semi], sign * (t1 + t2 + t3))
+}
+
+#[inline]
+fn station_hash(bytes: &[u8]) -> u64 {
+    let len = bytes.len();
+
+    let packed = match len {
+        0..4 => {
+            let lo = bytes[0];
+            let mid = bytes[len / 2];
+            let hi = bytes[len - 1];
+            (lo as u64) | ((mid as u64) << 8) | ((hi as u64) << 16)
+        }
+        4.. => {
+            let first = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as u64;
+            let last = u32::from_le_bytes(bytes[len - 4..].try_into().unwrap()) as u64;
+            first | (last << 32)
+        }
+    };
+
+    packed ^ (packed >> 12) ^ (packed >> 45)
 }
 
 fn mmap(f: &File) -> &[u8] {
